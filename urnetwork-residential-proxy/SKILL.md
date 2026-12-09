@@ -32,7 +32,7 @@ status: active
 
 - Store the password, JWT, and API key in separate files with 600 permissions. Never print a key or token in chat, a report, or a log, and never write one into this skill.
 
-- Use the deployment helper at `~/workspace/urnetwork/urn.py` for draws, provider lists, and removals. It reads the stored API key itself.
+- Use the deployment helper at `references/urn.py` (copy to `~/workspace/urnetwork/urn.py` or run directly) for draws, provider lists, and removals. It reads the stored API key from `$URNETWORK_KEY_FILE` or `~/.config/urnetwork/api_key`.
 
 ## Pin one provider per account
 
