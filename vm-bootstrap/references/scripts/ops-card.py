@@ -69,7 +69,7 @@ def main():
 
     # Layout: compute rows dynamically
     rows = []
-    rows.append(("title", "MUSE OPS", f'{datetime.now().strftime("%m-%d %H:%M")} · uptime {up_h}h{up_m}m'))
+    rows.append(("title", "VM OPS", f'{datetime.now().strftime("%m-%d %H:%M")} · uptime {up_h}h{up_m}m'))
     rows.append(("gauges", None, None))
     rows.append(("kv", "负载", f'{v["load_1"]:.2f} / {v["load_5"]:.2f} / {v["load_15"]:.2f}'))
     rows.append(("kv", "网络", f'↑ {fmt_bps(v["net_up_bps"])}  ↓ {fmt_bps(v["net_down_bps"])}'))
@@ -116,7 +116,7 @@ def main():
     y = PAD
 
     # Header
-    dr.text((PAD, y), "MUSE OPS", font=f_title, fill=CYAN)
+    dr.text((PAD, y), "VM OPS", font=f_title, fill=CYAN)
     ts = rows[0][2]
     dr.text((PAD, y + 72), ts, font=font(32), fill=GRAY)
     y += 150

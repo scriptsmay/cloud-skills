@@ -1,5 +1,5 @@
 #!/bin/bash
-# Push heartbeat to Uptime Kuma (monitor: Muse VM, interval 120s)
+# Push heartbeat to Uptime Kuma (monitor: container VM, interval 120s)
 # Kuma runs on your own server (e.g. a NAS on your tailnet). Reach it via the runtime
 # tunnel proxy (port 3130), derived from the egress proxy URL.
 # This avoids the egress proxy's flaky CONNECT handling from systemd.

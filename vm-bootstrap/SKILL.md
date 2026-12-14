@@ -1,7 +1,7 @@
 ---
-title: "Muse VM 基建初始化与灾后恢复"
+title: "易失容器型 VM 基建初始化与灾后恢复"
 type: skill
-tags: [infrastructure, muse-vm, systemd, disaster-recovery, ephemeral-vm, cloudflare, cloudflared, tunnel, ssh]
+tags: [infrastructure, vm-bootstrap, systemd, disaster-recovery, ephemeral-vm, cloudflare, cloudflared, tunnel, ssh]
 created: 2026-09-30
 updated: 2026-12-14
 author: scriptsmay
@@ -10,13 +10,13 @@ status: active
 
 ## 目标
 
-Muse VM（muse.ai 助手的宿主）是一台**随时会被整机替换的容器型 VM**：替换后 `/etc`、`/opt`、`/tmp` 全丢，只有 `/home` 保留。本技能沉淀"初始化即考虑恢复"的基建工程方法——**所有服务按"可一键重建"标准部署**，配合看门狗实现无人值守自愈。
+易失容器型 VM 是一台**随时会被整机替换的容器**：替换后 `/etc`、`/opt`、`/tmp` 全丢，只有 `/home` 保留。本技能沉淀"初始化即考虑恢复"的基建工程方法——**所有服务按"可一键重建"标准部署**，配合看门狗实现无人值守自愈。
 
 **所有可选服务（frp / komari / uptime-kuma / Hermes Agent / CF Tunnel 等）一律按需勾选**，不是默认必备；先按下面「服务选择菜单」定范围，再动手部署。技能只固化"怎么把选中的服务做成可重建 + 可告警"，不要求把示例里的服务全套搬上去。
 
 ## 前置认知（动手前先确认）
 
-1. **VM 会丢东西**：2026-09-29 一天被整机替换 3 次，09-30 又发生 2 次。`/etc` 下自建 systemd unit、apt 源修改都会消失。
+1. **VM 会丢东西**：整机替换时 `/etc` 下自建 systemd unit、apt 源修改都会消失。
 2. **出站走代理**：经 HTTP 代理出站（带认证），systemd 服务**不继承**代理环境变量，必须用 `EnvironmentFile` 注入。
 3. **TLS 中间人**：出口代理对部分站点做 TLS MITM，Python（httpx）需 `SSL_CERT_FILE` 指向系统 CA 包，否则报 `CERTIFICATE_VERIFY_FAILED`。
 4. **Tailscale 仅 outbound**：本机（Tailscale 分配的 `100.x.x.x` 地址）不能被 tailnet 主动连入；访问 tailnet TCP 服务走 3130 隧道代理。
@@ -31,11 +31,11 @@ Muse VM（muse.ai 助手的宿主）是一台**随时会被整机替换的容器
 | 可选服务 | 作用 | 选中后才需要 | 不选时的影响 |
 |---|---|---|---|
 | **Cloudflare SSH Tunnel** | 外部 SSH 运维入口（token-only，见 §6） | 中心发放 hostname+token、`cloudflared-setup/`、`~/.cloudflared/` 凭证 | 无此入口；若也不选 frp，VM 只能从平台侧访问 |
-| **frp**（`frp-relay` + `frpc`） | 另一条入站/中继通道（现状示例） | `references/scripts/frp-relay.py` + `frpc.toml`、两个 unit `.bak`、`<FRP_*>` 占位符 | 不留 frp unit/脚本，恢复脚本里删掉这两项 |
+| **frp**（`frp-relay` + `frpc`） | 另一条入站/中继通道（示例） | `references/scripts/frp-relay.py` + `frpc.toml`、两个 unit `.bak`、`<FRP_*>` 占位符 | 不留 frp unit/脚本，恢复脚本里删掉这两项 |
 | **komari-agent** | 监控探针上报 | `komari-agent.service.bak`、`<KOMARI_PANEL_URL>`/`<KOMARI_AGENT_TOKEN>` | 不留探针 unit |
 | **uptime-kuma**（`kuma-push` timer） | 心跳上报到 Uptime Kuma | `kuma-push.sh` + service/timer `.bak`、`<KUMA_*>` 占位符 | 不留心跳 unit/timer |
 | **Hermes Agent**（`hermes-gateway`） | 消息平台网关 + cron 调度 | `hermes-gateway.service.bak`、`~/.hermes/`、出站代理 env；**QQ/TG 通知脚本依赖它的配置** | 不留网关 unit；通知脚本不可用（见 §5 的降级） |
-| **demo-site** / **ops-collect** | 演示站点与 ops 状态采集/卡片（历史示例，2026-11-20 已下线） | `demo-site.service.bak`、`ops-collect.service/timer.bak`、`ops-card.py`/`ops-collect.py`、`status.json` | 不留站点/采集 unit 与 ops 卡片 |
+| **demo-site** / **ops-collect** | 演示站点与 ops 状态采集/卡片（历史示例） | `demo-site.service.bak`、`ops-collect.service/timer.bak`、`ops-card.py`/`ops-collect.py`、`status.json` | 不留站点/采集 unit 与 ops 卡片 |
 | **基础一键恢复**（`restore-infra.sh` + 看门狗 cron） | 把上面选中的 unit 做成可重建、可告警 | 始终建议选；按所选服务裁剪 unit 列表（§4） | 不选则无自动恢复，整机替换后需手动重建 |
 
 > 运维入口二选一或都不选均可：CF Tunnel 与 frp/Tailscale 不是必须项。选了任一入口，才能保证整机替换后仍能从外部 SSH 进来。
@@ -89,23 +89,23 @@ Environment=SSL_CERT_FILE=/run/hatch/egress-tls/ca-bundle.pem
 - 输出契约：`OK: ...`（无需动作，看门狗静默）/ `RESTORED: ...`（重建过，需通知）
 - 重建后 `daemon-reload`，长驻服务 ensure `enable + active`，timer 类只 ensure enable
 - **unit 列表 = §0 勾选的服务**：新增服务时同步加入；**取消某服务时同步从列表移除**（连同它的 `.bak`、ensure-active 循环项、对它的 start）——脚本只恢复列表内的 unit，列表里留着已不用的服务会在每次巡检时被重新拉起，等于裁剪失效
-- 脚本示例里的 9 个 unit 是历史全量基线，不是推荐默认值；按实际勾选裁剪后，输出里的 `all N units` 数字随之变化
+- 脚本示例里的 unit 列表是历史全量基线，不是推荐默认值；按实际勾选裁剪后，输出里的 `all N units` 数字随之变化
 
-### 5. 看门狗（Muse 调度侧，跨重建存活）
+### 5. 看门狗（宿主调度侧，跨重建存活）
 
 cron `infra-watchdog-restore`（每 10 分钟；其他调度器可用 systemd timer / cron 替代）：
 
 - 正常时静默，只写 daily log
 - `RESTORED` 时按 §0 勾选的渠道通知，**不是固定三路**：
-  - **Muse 聊天**：Muse 侧的调度通道，默认可用
+  - **宿主 Agent 会话通道**：运行在本 VM 上的 AI Agent 的会话通道，默认可用
   - **QQ DM**（`~/workspace/qq-notify.py`）/ **Telegram DM**（`~/workspace/tg-notify.py`，最稳、无时间窗口限制）：**仅当选中 Hermes Agent** 时可用——这两个脚本从 `~/.hermes/` 读 bot 凭据与 recipient，没装 Hermes 就没有凭据源
   - **ops 状态卡片**（`~/workspace/ops-card.py` → `tg-notify.py --photo`）：还需额外选中 demo-site / ops-collect（卡片数据来自 `status.json`）
-- **不选 Hermes（也不选 QQ/TG）时**：通知降级为只走 Muse 聊天 + 写 daily log，不要调用缺失 `~/.hermes/` 配置的 `qq-notify.py`/`tg-notify.py`（会直接报错）；也不生成 ops 卡片
+- **不选 Hermes（也不选 QQ/TG）时**：通知降级为只走宿主 Agent 会话通道 + 写 daily log，不要调用缺失 `~/.hermes/` 配置的 `qq-notify.py`/`tg-notify.py`（会直接报错）；也不生成 ops 卡片
 - 通知渠道的裁剪必须与 §0 的选择一致，避免"通知脚本找不到凭据"的假故障
 
 ### 6. 可选：接入 Cloudflare SSH Tunnel
 
-Muse VM 可以**选择接入** Cloudflare Tunnel 作为 SSH 入口（也可维持现状的 frp/Tailscale 方案）。接入遵循一条硬原则 + 一个明确边界：**token-only**（目标机只消费中心发放的 tunnel token，不自建隧道）+ **双恢复体系并存**（CF 隧道有自己的一键重建与外部巡检，Muse 的统一恢复脚本保持独立）。
+目标 VM 可以**选择接入** Cloudflare Tunnel 作为 SSH 入口（也可维持现有的 frp/Tailscale 方案）。接入遵循一条硬原则 + 一个明确边界：**token-only**（目标机只消费中心发放的 tunnel token，不自建隧道）+ **双恢复体系并存**（CF 隧道有自己的一键重建与外部巡检，VM 的统一恢复脚本保持独立）。
 
 #### 6.0 决策门：先确认"接不接、找谁要 token"
 
@@ -129,16 +129,16 @@ Muse VM 可以**选择接入** Cloudflare Tunnel 作为 SSH 入口（也可维�
 1. 把姊妹技能 `cloudflared-ssh-tunnel/references/` 整目录拷到目标机持久家目录 `~/cloudflared-setup/`（保留 `files/` 子目录）；cloudflared `.deb` 放同目录，可选把 openssh 三个 `.deb` 放 `debs/` 离线兜底。
 2. 写入持久输入：`~/.cloudflared/token`（中心发放，600）、`~/.cloudflared/user.pub`（允许登录的公钥）、`~/cloudflared-setup/ssh_user`（单行 uid-0 用户名）、`~/cloudflared-setup/proxy.env`（单行纯 `host:port`）。把部署脚本里的 `PERSIST_HOME` 占位符改成实际持久家目录。
 3. 以 root 身份（即上节 uid-0 登录用户；**不是**靠 `sudo`）执行 `bash ~/cloudflared-setup/restore.sh`：8 步幂等（装 cloudflared → openssh + uid-0 用户 → 主机密钥持久化 + sshd 加固 → 装 shim/wrapper/watchdog/静态 unit → 生成 unit → 启服务 → 自检 → 完成）。缺 token 或 token 非法时会 `rc=2` 停下并提示向中心索取——这是预期行为，不要绕过。
-4. 按 6.4 验收；按 6.3 纳入 Muse 的恢复与告警体系。
+4. 按 6.4 验收；按 6.3 纳入 VM 的恢复与告警体系。
 
 > 关键实现细节（**不要用 `cloudflared service install`**——无配置文件会直接退出 1，用静态 unit + drop-in override；重建后删 `/run/nologin`、重建 `/run/sshd`；apt 源缺 `URIs` 行先补镜像源）：完整清单见姊妹技能 [`cloudflared-ssh-tunnel/SKILL.md`](../cloudflared-ssh-tunnel/SKILL.md)「关键实现细节 / 故障排查」。
 
-#### 6.3 纳入 Muse 的 .bak 与恢复体系
+#### 6.3 纳入 VM 的 .bak 与恢复体系
 
-CF Tunnel 自带 `restore.sh` + 外部 `healthcheck.sh`（每 5 分钟、`HEALTHY`/`RESCUED`/`FAILED`）自救，但**不能与 Muse 统一脚本相互替代**——两套恢复各自独立跑，避免一个脚本的 unit 列表漏掉对方服务或互相覆盖。按现有约定做两件事：
+CF Tunnel 自带 `restore.sh` + 外部 `healthcheck.sh`（每 5 分钟、`HEALTHY`/`RESCUED`/`FAILED`）自救，但**不能与 VM 统一脚本相互替代**——两套恢复各自独立跑，避免一个脚本的 unit 列表漏掉对方服务或互相覆盖。按现有约定做两件事：
 
 - **.bak 规范**：把 CF 单元（`cloudflared.service` 及其 `cloudflared.service.d/override.conf`、`cloudflared-edge-shim.service`、`cloudflared-watchdog.service`、`cloudflared-watchdog.timer`）的线上文件同步备份到持久家目录 `~/.cloudflared/unit-baks/`，用 `cmp` 校验一致；替换后由 CF 的 `restore.sh` 负责重建。
-- **统一巡检接线**：在 `infra-watchdog-restore` cron 里加一条调用 `~/cloudflared-setup/healthcheck.sh`，把 `RESCUED`/`FAILED` 并入 §5 的告警——渠道按 §0 勾选（Muse 聊天始终可用；QQ/TG 仅在选中 Hermes 时接），不要假设一定有三路通知。由于该 cron 在 Muse 调度侧、跨重建存活，CF 的外部巡检落在同一调度器上即可，无需另起定时器。
+- **统一巡检接线**：在 `infra-watchdog-restore` cron 里加一条调用 `~/cloudflared-setup/healthcheck.sh`，把 `RESCUED`/`FAILED` 并入 §5 的告警——渠道按 §0 勾选（宿主 Agent 会话通道始终可用；QQ/TG 仅在选中 Hermes 时接），不要假设一定有三路通知。由于该 cron 在宿主调度侧、跨重建存活，CF 的外部巡检落在同一调度器上即可，无需另起定时器。
 
 > 注意与 §4 的区别：`restore-infra.sh` 只管它列表里**按 §0 勾选裁剪后**的 unit；CF 单元的重建交给自己的 `restore.sh`。**不要**把 CF unit 加进 `restore-infra.sh` 的列表却不同步 `.bak`/`proxy.env`/token 的持久副本——那样只能恢复 unit 文件，恢复不了隧道凭证，反而制造"unit active 但隧道不通"的假象。
 
@@ -177,7 +177,7 @@ Host <ALIAS>
 - `references/scripts/frp-relay.py` + `frpc.toml` —— frp 中继与客户端配置（选 frp；`<FRPS_HOST>`、`<FRPS_PORT>`、`<FRP_AUTH_TOKEN>` 待填）
 - `references/scripts/qq-notify.py` / `tg-notify.py` —— QQ/Telegram 通知脚本（选 Hermes Agent 才可用：从 `~/.hermes/` 配置读密钥，无硬编码）
 - `references/scripts/ops-collect.py` / `ops-card.py` —— ops 面板数据采集与状态卡片生成（选 demo-site / ops-collect）
-- `references/systemd-units/` —— 9 个服务的 unit/timer `.bak` 模板（历史全量示例；按勾选取用，未选服务的模板不落盘；`komari-agent.service.bak` 的 `<KOMARI_PANEL_URL>`、`<KOMARI_AGENT_TOKEN>` 待填）
+- `references/systemd-units/` —— 各服务的 unit/timer `.bak` 模板（历史全量示例；按勾选取用，未选服务的模板不落盘；`komari-agent.service.bak` 的 `<KOMARI_PANEL_URL>`、`<KOMARI_AGENT_TOKEN>` 待填）
 - **可选 CF Tunnel**：完整实现（脚本、`files/` 模板、发放契约、端到端验证脚本）在姊妹技能 [`cloudflared-ssh-tunnel`](../cloudflared-ssh-tunnel/SKILL.md)，不在本目录复制——其中 `PERSIST_HOME`、`PUBLIC_HOSTNAME`、`TUNNEL_TOKEN`、`EGRESS_PROXY_HOST:PORT`、`SSH_USER` 等 `<PLACEHOLDER>` 需按环境填写，token 只放 600 文件
 
 新 VM 重建流程：**先按 §0 勾选服务** → 只复制选中项的脚本到对应路径 → 填写占位符 → 按 `.bak` 规范部署选中 unit → 跑 `restore-infra.sh` 验证幂等。
@@ -197,12 +197,13 @@ Host <ALIAS>
 - [ ] **（接入 CF Tunnel 时）** `proxy.env` 为纯 `host:port`、无鉴权；`ha_connections == 2`、`Registered tunnel connection` × 2、`protocol=http2`
 - [ ] **（接入 CF Tunnel 时）** CF 单元有 `.bak` 且其重建由 `restore.sh` + 外部 `healthcheck.sh` 接管，`RESCUED`/`FAILED` 已并入通知
 
-## 案例
+## 经验教训
 
-> 以下是 Muse 历史**全量勾选**（9 个 unit + 三路通知）时期的实战记录，仅证明恢复机制有效；不代表新 VM 应默认全装，实际范围以 §0 勾选为准。
+从多次整机替换的实战中沉淀，供复用时对照：
 
-- **2026-09-29**：一天 3 次整机替换。首次手动恢复时发现 `/etc` 全丢，确立 .bak 规范；当晚写出 `restore-infra.sh` 并用模拟删除验证幂等。
-- **2026-09-30 08:33**：第 4 次替换，看门狗自动恢复 9 个 unit 并经 QQ 通知用户——首次实战验证。
-- **2026-09-30 17:13**：第 5 次替换，看门狗恢复 + 三路通知（含 Telegram 状态卡片）全部正常。
-- **教训**：`curl` 经 systemd 走 egress 代理 hang（kuma-push 曾静默失败数小时）；Telegram TLS MITM 导致 adapter 连不上（加 `SSL_CERT_FILE` 解决）；代理密码 per-session 轮换，别把刚抓的密码写进长期脚本。
-- **Cloudflare SSH Tunnel 接入**：Muse 实际采用"一机一独立 tunnel + token-only"模式接入 CF 隧道作为唯一 SSH 入口（免 UDP、抗 DNS 污染、走无鉴权 CONNECT shim 过出口代理）；完整部署与自救流程见姊妹技能 [`cloudflared-ssh-tunnel`](../cloudflared-ssh-tunnel/SKILL.md)——本技能只负责把隧道纳入 `.bak`/恢复/告警体系，不复制其实现细节。
+- **整机替换必丢 `/etc`**：自建 unit 与 apt 源修改都会消失，`.bak` 规范因此确立；`restore-infra.sh` 的幂等性用"模拟删除 unit"验证过。
+- **看门狗自动恢复有效**：实测删 unit 后由 cron 看门狗重建并通知，恢复机制可用；通知渠道按勾选裁剪，别假设默认全开。
+- **`curl` 经 systemd 走出口代理会 hang**：心跳推送类服务曾因此静默失败数小时，改走隧道代理解决。
+- **出口代理的 TLS 中间人**：Python 出站进程需 `SSL_CERT_FILE` 指向系统 CA 包，否则 HTTPS 校验失败。
+- **代理密码 per-session 轮换**：别把刚抓到的会话密码写进长期脚本；`proxy.env` 里过期的硬编码凭据反而长期"有效"却误导排查。
+- **CF Tunnel 接入**：常见做法是"一机一独立 tunnel + token-only"作为 SSH 入口（免 UDP、抗 DNS 污染、走无鉴权 CONNECT shim 过出口代理）；本技能只负责把隧道纳入 `.bak`/恢复/告警体系，完整部署与自救流程见姊妹技能 [`cloudflared-ssh-tunnel`](../cloudflared-ssh-tunnel/SKILL.md)。
