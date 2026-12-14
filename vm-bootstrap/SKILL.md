@@ -1,4 +1,6 @@
 ---
+name: vm-bootstrap
+description: "Use when setting up or recovering infrastructure on an ephemeral container VM that gets replaced wholesale (only the home directory survives), or when choosing, deploying, and making rebuildable the services (monitoring probes, heartbeats, SSH tunnel, agent gateway) that run on it."
 title: "易失容器型 VM 基建初始化与灾后恢复"
 type: skill
 tags: [infrastructure, vm-bootstrap, systemd, disaster-recovery, ephemeral-vm, cloudflare, cloudflared, tunnel, ssh]
@@ -83,20 +85,25 @@ Environment=SSL_CERT_FILE=/run/hatch/egress-tls/ca-bundle.pem
 
 ### 4. 维护 restore-infra.sh（幂等重建脚本）
 
-`~/workspace/restore-infra.sh` 是恢复的总入口，约定：
+`restore-infra.sh` 是恢复的总入口（放在持久目录，如 `<PERSIST_HOME>/workspace/`），约定：
 
-- 幂等：逐个 `cmp` 比对 unit 与 .bak，只恢复不一致的
-- 输出契约：`OK: ...`（无需动作，看门狗静默）/ `RESTORED: ...`（重建过，需通知）
-- 重建后 `daemon-reload`，长驻服务 ensure `enable + active`，timer 类只 ensure enable
-- **unit 列表 = §0 勾选的服务**：新增服务时同步加入；**取消某服务时同步从列表移除**（连同它的 `.bak`、ensure-active 循环项、对它的 start）——脚本只恢复列表内的 unit，列表里留着已不用的服务会在每次巡检时被重新拉起，等于裁剪失效
-- 脚本示例里的 unit 列表是历史全量基线，不是推荐默认值；按实际勾选裁剪后，输出里的 `all N units` 数字随之变化
+- **`PERSIST_HOME` 必须显式设置**：指向整机替换后仍保留的目录（绝对路径）。脚本不猜这个值——登录用户的 `$HOME` 不一定保留，而以 root 运行的看门狗会把 `~` 解析成 `/root`。未设置或目录不存在时脚本输出 `WARN` 并退出
+- 幂等：逐个 `cmp` 比对 unit 与 `.bak`（`.bak` 路径相对 `PERSIST_HOME`），只恢复不一致的
+- 以**启动后的实际状态**为准：`systemctl start` 返回后复查 `is-active`，没起来就记为失败，而不是当作已启动
+- 输出契约（看门狗按首个单词判断）：
+  - `OK: ...` —— 无需动作，看门狗静默
+  - `RESTORED: ...` —— 重建过，且所有选中 unit 现已健康，需通知
+  - `WARN: ...` —— 有 unit 无法恢复、启用或启动，**必须告警**；行内点名失败的 unit 及原因（如 `missing backup for x`、`x did not start`）
+- 重建后 `daemon-reload`；长驻服务和 timer 都 ensure `enable + active`，oneshot 服务只 ensure enable
+- **unit 列表 = §0 勾选的服务**：脚本用三个清单（`SERVICES` / `TIMERS` / `ONESHOTS`）管理。新增服务时加入对应清单；**取消某服务时同步从清单移除**（连同它的 `.bak`）——脚本只处理清单内的 unit，清单里留着已不用的服务会在每次巡检时被重新拉起，等于裁剪失效
+- 脚本示例里的清单是历史全量基线，不是推荐默认值；按实际勾选裁剪后，输出里的 `all N units` 数字随之变化（一个服务都不选时为 `all 0 units`）
 
 ### 5. 看门狗（宿主调度侧，跨重建存活）
 
 cron `infra-watchdog-restore`（每 10 分钟；其他调度器可用 systemd timer / cron 替代）：
 
-- 正常时静默，只写 daily log
-- `RESTORED` 时按 §0 勾选的渠道通知，**不是固定三路**：
+- 正常（`OK`）时静默，只写 daily log
+- `RESTORED` 或 `WARN` 时按 §0 勾选的渠道通知，**不是固定三路**。`WARN` 表示有服务没恢复成功，只靠下一轮巡检不一定能自愈，必须让人看到：
   - **宿主 Agent 会话通道**：运行在本 VM 上的 AI Agent 的会话通道，默认可用
   - **QQ DM**（`~/workspace/qq-notify.py`）/ **Telegram DM**（`~/workspace/tg-notify.py`，最稳、无时间窗口限制）：**仅当选中 Hermes Agent** 时可用——这两个脚本从 `~/.hermes/` 读 bot 凭据与 recipient，没装 Hermes 就没有凭据源
   - **ops 状态卡片**（`~/workspace/ops-card.py` → `tg-notify.py --photo`）：还需额外选中 demo-site / ops-collect（卡片数据来自 `status.json`）
@@ -172,7 +179,7 @@ Host <ALIAS>
 
 本技能附带可直接部署的脚本与 unit 模板（均已脱敏，`<PLACEHOLDER>` 需按实际环境填写）。**按 §0 勾选的服务取用，不必全装**；括号标出所属可选服务：
 
-- `references/scripts/restore-infra.sh` —— 幂等重建脚本（基础，无密钥，可直接用；按勾选服务裁剪 unit 列表）
+- `references/scripts/restore-infra.sh` —— 幂等重建脚本（基础，无密钥）。部署前必须做两处适配：把 `PERSIST_HOME` 设为替换后保留的目录，并按勾选裁剪 `SERVICES` / `TIMERS` / `ONESHOTS` 三个清单；输出 `OK` / `RESTORED` / `WARN`（见 §4）
 - `references/scripts/kuma-push.sh` —— Kuma 心跳推送（选 uptime-kuma；`<KUMA_PUSH_TOKEN>`、`<KUMA_BASE_URL>` 待填）
 - `references/scripts/frp-relay.py` + `frpc.toml` —— frp 中继与客户端配置（选 frp；`<FRPS_HOST>`、`<FRPS_PORT>`、`<FRP_AUTH_TOKEN>` 待填）
 - `references/scripts/qq-notify.py` / `tg-notify.py` —— QQ/Telegram 通知脚本（选 Hermes Agent 才可用：从 `~/.hermes/` 配置读密钥，无硬编码）
@@ -180,7 +187,7 @@ Host <ALIAS>
 - `references/systemd-units/` —— 各服务的 unit/timer `.bak` 模板（历史全量示例；按勾选取用，未选服务的模板不落盘；`komari-agent.service.bak` 的 `<KOMARI_PANEL_URL>`、`<KOMARI_AGENT_TOKEN>` 待填）
 - **可选 CF Tunnel**：完整实现（脚本、`files/` 模板、发放契约、端到端验证脚本）在姊妹技能 [`cloudflared-ssh-tunnel`](../cloudflared-ssh-tunnel/SKILL.md)，不在本目录复制——其中 `PERSIST_HOME`、`PUBLIC_HOSTNAME`、`TUNNEL_TOKEN`、`EGRESS_PROXY_HOST:PORT`、`SSH_USER` 等 `<PLACEHOLDER>` 需按环境填写，token 只放 600 文件
 
-新 VM 重建流程：**先按 §0 勾选服务** → 只复制选中项的脚本到对应路径 → 填写占位符 → 按 `.bak` 规范部署选中 unit → 跑 `restore-infra.sh` 验证幂等。
+新 VM 重建流程：**先按 §0 勾选服务** → 只复制选中项的脚本到持久目录 → 填写占位符与 `PERSIST_HOME` → 按 `.bak` 规范部署选中 unit → 跑 `restore-infra.sh` 验证幂等。
 
 ## 检查清单
 
@@ -190,7 +197,9 @@ Host <ALIAS>
 - [ ] 看门狗通知渠道与勾选一致：未选 Hermes 时不调用 `qq-notify.py`/`tg-notify.py`、不生成 ops 卡片
 - [ ] 需要代理的服务有 `EnvironmentFile`（600 权限）
 - [ ] 选中的 Python 出站服务配了 `SSL_CERT_FILE`
-- [ ] 在测试环境（或模拟删除 unit）跑过一次 `restore-infra.sh`，确认输出 `RESTORED` 且服务恢复
+- [ ] `restore-infra.sh` 的 `PERSIST_HOME` 已设为替换后仍保留的目录（不是照抄模板里的示例路径）
+- [ ] 在测试环境（或模拟删除 unit）跑过一次 `restore-infra.sh`：第一次输出 `RESTORED` 且选中服务恢复，紧接着再跑一次输出 `OK`
+- [ ] 人为让一个选中服务启动失败，确认脚本输出 `WARN` 并点名该 unit（验证看门狗不会对故障静默）
 - [ ] 密钥类（token/密码/secret）只在 600 文件里，不进文档不进 git
 - [ ] **（接入 CF Tunnel 时）** `PUBLIC_HOSTNAME` 与 tunnel token 由中心发放；目标机没有任何 Cloudflare API / 连接器 / `cloudflared login` 自建痕迹
 - [ ] **（接入 CF Tunnel 时）** `PERSIST_HOME` 指向替换后保留的家目录，token / `user.pub` / 主机密钥快照有持久副本
