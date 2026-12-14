@@ -40,6 +40,16 @@
 set -euo pipefail
 umask 077
 
+# 自动加载同目录 .env（本地未跟踪文件；可用 CF_ENV_FILE 指定别的路径）
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ENV_FILE="${CF_ENV_FILE:-$SCRIPT_DIR/.env}"
+if [ -f "$ENV_FILE" ]; then
+  set -a
+  # shellcheck disable=SC1090
+  . "$ENV_FILE"
+  set +a
+fi
+
 API_BASE="${CF_API_BASE:-https://api.cloudflare.com/client/v4}"
 STATE_DIR="${CF_STATE_DIR:-$HOME/.cloudflared/central}"
 DEFAULT_BASE="${CF_DEFAULT_BASE:-sbx.example.com}"
@@ -53,7 +63,7 @@ usage() {
   provision-slot.sh list
   provision-slot.sh delete --slot <slug> [--yes]
 
-认证（环境变量，避免出现在命令行）:
+认证（环境变量，避免出现在命令行；同目录 .env 会自动加载）:
   CF_ACCOUNT_ID         账户 ID
   CF_API_TOKEN          API token；或 CF_API_TOKEN_FILE 指向 0600 文件
   最小权限: Account -> Cloudflare Tunnel: Edit
@@ -235,7 +245,7 @@ resolve_zone_id() {
   enc="$(urlenc "$ZONE")"
   resp="$(api GET "/zones?name=$enc")"
   ZONE_ID="$(jq -r '.result[0].id // empty' <<<"$resp")"
-  [ -n "$ZONE_ID" ] || die "找不到 zone $ZONE（token 需要 Zone:Read，或传 --zone-id）"
+  [ -n "$ZONE_ID" ] || die "找不到 zone ${ZONE}（token 需要 Zone:Read，或传 --base/--zone/--zone-id）"
 }
 
 find_tunnel() {
@@ -393,7 +403,7 @@ cmd_create() {
 
   if [ "$APPLY" = "0" ]; then
     log "DRY-RUN（加 --apply 才执行）"
-    log "tunnel: $TUNNEL_NAME（config_src=cloudflare）"
+    log "tunnel: ${TUNNEL_NAME}（config_src=cloudflare）"
     log "zone: $ZONE"
     log "ingress:"
     jq -r '.config.ingress[] | "  \(.hostname // "(catch-all)") -> \(.service)"' <<<"$config" >&2
@@ -415,7 +425,7 @@ cmd_create() {
       TUNNEL_ID="$existing"
       log "复用已有 tunnel: $TUNNEL_NAME ($TUNNEL_ID)"
     else
-      die "tunnel $TUNNEL_NAME 已存在（$existing）；换一个 --slot，或加 --reuse 复用它"
+      die "tunnel ${TUNNEL_NAME} 已存在（${existing}）；换一个 --slot，或加 --reuse 复用它"
     fi
   else
     local resp
