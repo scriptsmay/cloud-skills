@@ -60,7 +60,7 @@ client --ssh--> Cloudflare Edge --tunnel--> cloudflared (mount ns, 假 hosts)
 
 **硬规则**：目标机上不得出现 `api.cloudflare.com` 调用、Cloudflare 连接器/MCP/OAuth 授权、`cloudflared tunnel create/delete`、`route dns`。这些全部由中心完成。缺 token 时**停下向中心要**，不要自建。
 
-中心侧的职责与最小权限见 [`references/provision-contract.md`](references/provision-contract.md)。
+中心侧的职责与最小权限见 [`references/provision-contract.md`](references/provision-contract.md)；一键发放/回收脚本为 [`scripts/provision-slot.sh`](scripts/provision-slot.sh)，**只在中心运行，不要拷到目标机**。
 
 ## 前置条件 / Prerequisites
 
@@ -80,6 +80,8 @@ client --ssh--> Cloudflare Edge --tunnel--> cloudflared (mount ns, 假 hosts)
 ## 文件布局 / Layout
 
 ```
+scripts/
+  provision-slot.sh          # 中心侧发放/回收：建 tunnel、ingress、DNS、取 token（需 API token；不随目标机部署）
 references/
   restore.sh                 # 一键重建（8 步，幂等，可重复执行）
   healthcheck.sh             # 自救巡检（输出 HEALTHY / RESCUED / FAILED）
@@ -102,7 +104,7 @@ references/
 
 ## 部署步骤 / Deployment
 
-1. **向中心领取** `PUBLIC_HOSTNAME` 与 `TUNNEL_TOKEN`（中心已建好隧道并配好 `ssh://localhost:22`）。**不要**在目标机上用 Cloudflare 连接器/API 自建隧道
+1. **向中心领取** `PUBLIC_HOSTNAME` 与 `TUNNEL_TOKEN`（中心已建好隧道并配好 `ssh://localhost:22`；中心侧可用 `scripts/provision-slot.sh create` 一键发放）。**不要**在目标机上用 Cloudflare 连接器/API 自建隧道
 2. 把 `references/` 内容拷到目标机家目录 `~/cloudflared-setup/`（保持 `files/` 子目录结构）；把 cloudflared 的 `.deb` 安装包放到该目录（目标机已安装 cloudflared 则不需要），可选把 openssh 三个 `.deb` 放进 `debs/` 做离线兜底
 3. 写入变量：
    - `~/.cloudflared/token`（权限 600，中心发放）
