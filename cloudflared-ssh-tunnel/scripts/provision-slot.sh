@@ -22,9 +22,9 @@
 #     Zone    -> DNS: Edit（以及 Zone: Read；或显式传 --zone-id）
 #
 # 常用参数:
-#   --base <domain>       槽位挂载域，默认 sbx.example.com
-#                         Free 套餐请直接用 zone（如 maye7.com），否则主机名是二层，
-#                         Universal SSL 的 *.zone 不覆盖，edge 会 TLS handshake failure
+#   --base <domain>       槽位挂载域，默认 example.com（zone 根域，仅示例；实际用你的 zone）
+#                         请直接用 zone 根域，否则主机名是二层，Universal SSL 的
+#                         *.zone 不覆盖，edge 会 TLS handshake failure
 #   --zone <zone>          DNS zone，默认从 --base 去掉最左一段
 #   --zone-id <id>         已知 zone id 时跳过 zone 查询（token 无 Zone:Read 也能用）
 #   --hostname <fqdn>      ssh/proxy 模式下覆盖默认 hostname
@@ -55,7 +55,7 @@ fi
 
 API_BASE="${CF_API_BASE:-https://api.cloudflare.com/client/v4}"
 STATE_DIR="${CF_STATE_DIR:-$HOME/.cloudflared/central}"
-DEFAULT_BASE="${CF_DEFAULT_BASE:-sbx.example.com}"
+DEFAULT_BASE="${CF_DEFAULT_BASE:-example.com}"
 
 usage() {
   cat <<'EOF'
@@ -73,8 +73,8 @@ usage() {
             Zone    -> DNS: Edit（zone 查询还需 Zone: Read，或传 --zone-id）
 
 常用参数:
-  --base <domain>        槽位挂载域（默认 sbx.example.com；Free 套餐建议直接用 zone，
-                         如 maye7.com，主机名才是单层、被 *.zone 证书覆盖）
+  --base <domain>        槽位挂载域（默认 example.com，zone 根域、仅示例；用子域会让主机名
+                         变成二层，不被 *.zone 证书覆盖）
   --zone <zone>          DNS zone（默认从 --base 去掉最左一段）
   --zone-id <id>         已知 zone id，跳过查询
   --hostname <fqdn>      ssh/proxy 模式覆盖默认 hostname
