@@ -24,32 +24,43 @@ export CF_ACCOUNT_ID=<account-id>
 export CF_API_TOKEN=<token>        # 或 CF_API_TOKEN_FILE=<0600 文件>
 
 # 先验权限（不创建任何资源）
-scripts/provision-slot.sh check --base sbx.maye7.com
+scripts/provision-slot.sh check --base maye7.com
 
 # 演练（默认 dry-run，只打印计划）
-scripts/provision-slot.sh create --slot sbx-test --base sbx.maye7.com
+scripts/provision-slot.sh create --slot t1 --base maye7.com
 
 # 真正执行
-scripts/provision-slot.sh create --slot sbx-test --base sbx.maye7.com --apply
+scripts/provision-slot.sh create --slot t1 --base maye7.com --apply
 
 # 其他形态
-scripts/provision-slot.sh create --slot sbx-test --mode direct \
-  --services web:8080,api:3000 --base sbx.maye7.com --apply
-scripts/provision-slot.sh create --slot lon-01 --mode proxy \
-  --proxy-port 8080 --base sbx.maye7.com --apply
+scripts/provision-slot.sh create --slot t1 --mode direct \
+  --services web:8080,api:3000 --base maye7.com --apply
+scripts/provision-slot.sh create --slot t1 --mode proxy \
+  --proxy-port 8080 --base maye7.com --apply   # 需 Advanced Certificate，见下节
 
 # 重新领取 token / 查看清单 / 回收
-scripts/provision-slot.sh token  --slot sbx-test
+scripts/provision-slot.sh token  --slot t1
 scripts/provision-slot.sh list
-scripts/provision-slot.sh delete --slot sbx-test          # 演练
-scripts/provision-slot.sh delete --slot sbx-test --yes    # 真删
+scripts/provision-slot.sh delete --slot t1          # 演练
+scripts/provision-slot.sh delete --slot t1 --yes    # 真删
 ```
 
 - **权限**：`Account → Cloudflare Tunnel: Edit`；`Zone → DNS: Edit`（zone 查询还需 `Zone: Read`，或传 `--zone-id`）。
-- **默认值**：`--base sbx.example.com`（可改）；ssh 模式 hostname `<slot>.<base>`、回源 `ssh://localhost:22`；直接模式 `<service>.<slot>.<base>`；proxy 模式 `*.<slot>.<base> → http://localhost:8080`。
+- **默认值**：`--base sbx.example.com`（可改）；ssh 模式 hostname `<slot>.<base>`、回源 `ssh://localhost:22`；直接模式 `<slot>-<service>.<base>`；proxy 模式 `*.<slot>.<base> → http://localhost:8080`。
 - **产出**：token 在 `<state-dir>/tokens/<slot>.token`（0600），清单在 `<state-dir>/slots/<slot>.json`（含 tunnel UUID、hostnames，不含 token）；默认 state-dir 为 `~/.cloudflared/central`。
 - **幂等**：同名 tunnel 默认报错，加 `--reuse` 复用并补齐 ingress/DNS/token；DNS 已指向本 tunnel 时跳过，指向别处需显式 `--update-dns`。
 - **删除**：只删本槽位 tunnel 与指向它的 CNAME，不碰其他隧道。
+
+## 证书覆盖检查（Free 套餐必读）
+
+- Cloudflare 免费 Universal SSL 只覆盖 zone 本身与 `*.<zone>`，即 zone 下**一层**主机名：
+  - ✅ `<slot>.<zone>`，如 `feiying.maye7.com`
+  - ✅ `<slot>-<svc>.<zone>`，如 `t1-web.maye7.com`
+  - ❌ 两层：`<slot>.<sub>.<zone>`（如 `feiying.sbx.maye7.com`）、`*.<slot>.<zone>`
+- 不覆盖时的表现：DNS 正常、隧道 `HEALTHY`，但客户端在 **TLS 握手**就失败（`remote error: tls: handshake failure`），不是隧道问题。用 `openssl s_client -servername <fqdn> -connect <fqdn>:443 </dev/null 2>/dev/null | openssl x509 -noout -ext subjectAltName` 复核 SAN。
+- `provision-slot.sh create` 会做层级检查（`check_cert_depth`），二层默认直接报错。确实已为该域名签好 **Advanced Certificate Manager** 或开启 **Total TLS** 时，再加 `--allow-deep-hostname`。
+- proxy 模式的 `*.<slot>.<zone>` 天然是两层，必须先解决证书再创建。
+- **改名不动 token**：tunnel token 认隧道不认 hostname。把 ingress 与 CNAME 换成单层域名即可原地迁移，目标机与 token 都不用换（`feiying` 已按此从 `feiying.sbx.maye7.com` 迁到 `feiying.maye7.com`）。
 
 ## 手工步骤（没有脚本时）
 
