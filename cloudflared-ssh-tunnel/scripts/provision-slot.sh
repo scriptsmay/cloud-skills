@@ -104,6 +104,11 @@ REUSE=0
 UPDATE_DNS=0
 YES=0
 AUTH_CONF=""
+BASE_SET=0
+ZONE_SET=0
+ZONE_ID_SET=0
+ACCOUNT_SET=0
+TUNNEL_NAME_SET=0
 
 log()  { printf '[%s] %s\n' "$(date '+%H:%M:%S')" "$*" >&2; }
 warn() { printf '[%s] WARN: %s\n' "$(date '+%H:%M:%S')" "$*" >&2; }
@@ -118,16 +123,16 @@ parse_common() {
     case "$1" in
       --slot)        need_value "$@"; SLOT="$2"; shift 2 ;;
       --mode)        need_value "$@"; MODE="$2"; shift 2 ;;
-      --base)        need_value "$@"; BASE="$2"; shift 2 ;;
-      --zone)        need_value "$@"; ZONE="$2"; shift 2 ;;
-      --zone-id)     need_value "$@"; ZONE_ID="$2"; shift 2 ;;
-      --account)     need_value "$@"; ACCOUNT="$2"; shift 2 ;;
+      --base)        need_value "$@"; BASE="$2"; BASE_SET=1; shift 2 ;;
+      --zone)        need_value "$@"; ZONE="$2"; ZONE_SET=1; shift 2 ;;
+      --zone-id)     need_value "$@"; ZONE_ID="$2"; ZONE_ID_SET=1; shift 2 ;;
+      --account)     need_value "$@"; ACCOUNT="$2"; ACCOUNT_SET=1; shift 2 ;;
       --token-file)  need_value "$@"; TOKEN_FILE="$2"; shift 2 ;;
       --services)    need_value "$@"; SERVICES="$2"; shift 2 ;;
       --proxy-port)  need_value "$@"; PROXY_PORT="$2"; shift 2 ;;
       --origin)      need_value "$@"; ORIGIN="$2"; shift 2 ;;
       --hostname)    need_value "$@"; HOSTNAME_OVERRIDE="$2"; shift 2 ;;
-      --tunnel-name) need_value "$@"; TUNNEL_NAME="$2"; shift 2 ;;
+      --tunnel-name) need_value "$@"; TUNNEL_NAME="$2"; TUNNEL_NAME_SET=1; shift 2 ;;
       --state-dir)   need_value "$@"; STATE_DIR="$2"; shift 2 ;;
       --apply)       APPLY=1; shift ;;
       --reuse)       REUSE=1; shift ;;
@@ -308,11 +313,29 @@ slot_tunnel_id() {
   jq -r '.tunnel_id // empty' "$f" 2>/dev/null || true
 }
 
-account_from_slot_file() {
-  local f
+apply_slot_record() {
+  local f v
   f="$(slot_file)"
-  if [ -z "$ACCOUNT" ] && [ -f "$f" ]; then
-    ACCOUNT="$(jq -r '.account // empty' "$f" 2>/dev/null || true)"
+  [ -f "$f" ] || return 0
+  if [ "$ACCOUNT_SET" = "0" ]; then
+    v="$(jq -r '.account // empty' "$f" 2>/dev/null || true)"
+    if [ -n "$v" ]; then ACCOUNT="$v"; fi
+  fi
+  if [ "$BASE_SET" = "0" ]; then
+    v="$(jq -r '.base // empty' "$f" 2>/dev/null || true)"
+    if [ -n "$v" ]; then BASE="$v"; fi
+  fi
+  if [ "$ZONE_SET" = "0" ] && [ "$BASE_SET" = "0" ]; then
+    v="$(jq -r '.zone // empty' "$f" 2>/dev/null || true)"
+    if [ -n "$v" ]; then ZONE="$v"; fi
+  fi
+  if [ "$ZONE_ID_SET" = "0" ] && [ "$BASE_SET" = "0" ]; then
+    v="$(jq -r '.zone_id // empty' "$f" 2>/dev/null || true)"
+    if [ -n "$v" ]; then ZONE_ID="$v"; fi
+  fi
+  if [ "$TUNNEL_NAME_SET" = "0" ]; then
+    v="$(jq -r '.tunnel_name // empty' "$f" 2>/dev/null || true)"
+    if [ -n "$v" ]; then TUNNEL_NAME="$v"; fi
   fi
 }
 
@@ -426,9 +449,9 @@ cmd_create() {
 cmd_token() {
   preflight
   [ -n "$SLOT" ] || die "缺少 --slot"
-  derive_zone
   local tid token
-  account_from_slot_file
+  apply_slot_record
+  derive_zone
   load_credentials
   tid="$(slot_tunnel_id)"
   if [ -z "$tid" ]; then
@@ -459,9 +482,9 @@ cmd_list() {
 cmd_delete() {
   preflight
   [ -n "$SLOT" ] || die "缺少 --slot"
-  derive_zone
   local tid config hostnames
-  account_from_slot_file
+  apply_slot_record
+  derive_zone
   tid="$(slot_tunnel_id)"
   TUNNEL_NAME="${TUNNEL_NAME:-$SLOT}"
 
