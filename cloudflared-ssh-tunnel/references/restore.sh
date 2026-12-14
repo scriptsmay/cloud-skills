@@ -1,7 +1,9 @@
 #!/bin/bash
 # cloudflared SSH 通道一键重建脚本（8 步，幂等，可重复执行）
+# 权限模型：token-only。本脚本只使用中心发放的 tunnel token，
+# 从不调用 Cloudflare API、不创建/删除隧道、不改 DNS/ingress。
 # 持久化输入（与本脚本同目录，即 references/ 下）：
-#   ~/.cloudflared/token        tunnel token（600，不进任何 unit 文件）
+#   ~/.cloudflared/token        tunnel token（600，中心发放，不进任何 unit 文件）
 #   ~/.cloudflared/user.pub     允许登录的 SSH 公钥（可多行）
 #   ssh_user                    SSH 用户名（单行，uid 0）
 #   proxy.env                   出站代理（单行，如 http://<EGRESS_PROXY_HOST:PORT>，不带鉴权）
@@ -19,6 +21,23 @@ CFDIR="$HOME/.cloudflared"
 PERSIST_HOME="${PERSIST_HOME:-<YOUR_PERSISTENT_HOME>}"
 if [ ! -f "$CFDIR/token" ] && [ -f "$PERSIST_HOME/.cloudflared/token" ]; then
   CFDIR="$PERSIST_HOME/.cloudflared"
+fi
+
+# token-only 守卫：token 必须由中心发放且完整（base64 解出含 a/t/s 的 JSON）。
+# 缺 token 不是"本地可自愈"的故障——不能用 API/连接器/cloudflared login 自建。
+TOKEN="$CFDIR/token"
+TOKEN_STATE="missing"
+if [ -f "$TOKEN" ]; then
+  chmod 600 "$TOKEN" 2>/dev/null || true
+  TOKEN_DEC="$(base64 -d < "$TOKEN" 2>/dev/null || true)"
+  if printf '%s' "$TOKEN_DEC" | grep -q '"a"' \
+     && printf '%s' "$TOKEN_DEC" | grep -q '"t"' \
+     && printf '%s' "$TOKEN_DEC" | grep -q '"s"'; then
+    TOKEN_STATE="ok"
+  else
+    TOKEN_STATE="invalid"
+  fi
+  unset TOKEN_DEC
 fi
 
 SSH_USER="$(tr -d '[:space:]' < "$SETUP_DIR/ssh_user" 2>/dev/null || true)"
@@ -134,18 +153,26 @@ systemctl daemon-reload
 log "[6/8] 启动服务"
 systemctl enable --now cloudflared-edge-shim.service
 systemctl enable --now cloudflared-watchdog.timer
-if [ -f "$CFDIR/token" ]; then
-  systemctl enable --now cloudflared.service
-else
-  log "  token 缺失，跳过 cloudflared（写入 $CFDIR/token 600 后重跑本脚本）"
-fi
+case "$TOKEN_STATE" in
+  ok)
+    systemctl enable --now cloudflared.service
+    ;;
+  missing)
+    log "  ERROR: 缺少 $TOKEN —— 中心尚未发放隧道 token。"
+    log "         不要用 Cloudflare API/连接器/cloudflared login 自建；向中心索取后写入 600 文件并重跑。"
+    ;;
+  invalid)
+    log "  ERROR: token 不完整或格式非法（base64 解不出 a/t/s 字段）。"
+    log "         向中心重新领取完整 token，不要自建隧道。"
+    ;;
+esac
 
 ### [7/8] 状态自检
 log "[7/8] 状态自检"
 for u in cloudflared-edge-shim cloudflared-watchdog.timer ssh; do
   printf '  %-28s %s\n' "$u" "$(systemctl is-active "$u")"
 done
-if [ -f "$CFDIR/token" ]; then
+if [ "$TOKEN_STATE" = "ok" ]; then
   printf '  %-28s %s\n' cloudflared "$(systemctl is-active cloudflared)"
   HA="$(curl -s --max-time 5 http://127.0.0.1:20241/metrics 2>/dev/null \
         | awk '/^cloudflared_tunnel_ha_connections/{print $2}')"
@@ -153,4 +180,8 @@ if [ -f "$CFDIR/token" ]; then
 fi
 
 ### [8/8]
+if [ "$TOKEN_STATE" != "ok" ]; then
+  log "[8/8] token 未就绪（$TOKEN_STATE）：停止并向中心索取；禁止自建隧道（rc=2）"
+  exit 2
+fi
 log "[8/8] 完成"

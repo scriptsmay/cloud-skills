@@ -3,7 +3,7 @@ title: "Cloudflared SSH Tunnel"
 type: skill
 tags: [cloudflare, tunnel, ssh, cloudflared, egress-proxy, sandbox, self-healing]
 created: 2026-10-02
-updated: 2026-10-06
+updated: 2026-12-14
 author: scriptsmay
 status: active
 ---
@@ -47,9 +47,24 @@ client --ssh--> Cloudflare Edge --tunnel--> cloudflared (mount ns, 假 hosts)
                                               （TLS 端到端，shim 只做字节转发）
 ```
 
+## 权限模型 / Permission model（token-only）
+
+本技能**只使用 tunnel token**，不持有、不请求任何 Cloudflare 账户级凭据：
+
+| 凭据 | 本技能是否使用 | 说明 |
+|---|---|---|
+| tunnel token | ✅ 唯一输入 | 只能让 cloudflared 连上**中心指定的那一条**隧道；不能建/删隧道、不能改 DNS/ingress |
+| Cloudflare API token | ❌ 禁止 | 账户级 `Cloudflare Tunnel: Edit` + zone 级 `DNS: Edit`，只在中心侧使用 |
+| `cert.pem` / `cloudflared login` | ❌ 禁止 | 账户级证书，不落在目标机 |
+| Access service token | ❌ 不涉及 | 那是请求穿过 Access 用的，不参与建隧道 |
+
+**硬规则**：目标机上不得出现 `api.cloudflare.com` 调用、Cloudflare 连接器/MCP/OAuth 授权、`cloudflared tunnel create/delete`、`route dns`。这些全部由中心完成。缺 token 时**停下向中心要**，不要自建。
+
+中心侧的职责与最小权限见 [`references/provision-contract.md`](references/provision-contract.md)。
+
 ## 前置条件 / Prerequisites
 
-- Cloudflare 侧：Named Tunnel 已创建，Public Hostname `<PUBLIC_HOSTNAME>` → Service Type `SSH` / URL `localhost:22` 已配置，拿到 tunnel token
+- **中心已发放**：`<PUBLIC_HOSTNAME>`（已配好 Public Hostname → Service Type `SSH` / URL `localhost:22`）和对应 `<TUNNEL_TOKEN>`；目标机不参与隧道创建
 - 出站 HTTP 代理可用：`CONNECT region1.v2.argotunnel.com:7844` 无鉴权返回 `200` 即可（见"关键细节"）
 - 目标机：Linux + systemd，有 root 权限
 
@@ -60,7 +75,7 @@ client --ssh--> Cloudflare Edge --tunnel--> cloudflared (mount ns, 假 hosts)
 | `<PUBLIC_HOSTNAME>` | Zero Trust Public Hostname，SSH 入口域名 | Tunnel → Public Hostnames 里配置，如 `ssh.example.com` |
 | `<SSH_USER>` | 登录用户名（uid 0，root 等效） | 自己定，如 `myuser` |
 | `<EGRESS_PROXY_HOST:PORT>` | 出站代理，`host:port` 形式，**不带**用户名密码 | 目标机 `HTTPS_PROXY` 环境变量去掉 userinfo 部分 |
-| `<TUNNEL_TOKEN>` | tunnel token | Dashboard 复制；只存 600 权限本地文件，**不进仓库** |
+| `<TUNNEL_TOKEN>` | tunnel token | **由中心发放**（不是本机去 Dashboard/API 取）；只存 600 权限本地文件，**不进仓库** |
 
 ## 文件布局 / Layout
 
@@ -87,10 +102,10 @@ references/
 
 ## 部署步骤 / Deployment
 
-1. Cloudflare Dashboard 建 Named Tunnel，复制 token，配好 Public Hostname → `ssh://localhost:22`
+1. **向中心领取** `PUBLIC_HOSTNAME` 与 `TUNNEL_TOKEN`（中心已建好隧道并配好 `ssh://localhost:22`）。**不要**在目标机上用 Cloudflare 连接器/API 自建隧道
 2. 把 `references/` 内容拷到目标机家目录 `~/cloudflared-setup/`（保持 `files/` 子目录结构）；把 cloudflared 的 `.deb` 安装包放到该目录（目标机已安装 cloudflared 则不需要），可选把 openssh 三个 `.deb` 放进 `debs/` 做离线兜底
 3. 写入变量：
-   - `~/.cloudflared/token`（权限 600）
+   - `~/.cloudflared/token`（权限 600，中心发放）
    - `~/.cloudflared/user.pub`（允许登录的 SSH 公钥，可多行）
    - `~/cloudflared-setup/ssh_user`（单行用户名）
    - `~/cloudflared-setup/proxy.env`（单行 `http://<EGRESS_PROXY_HOST:PORT>`）
@@ -160,6 +175,7 @@ Use one tunnel per host when each host needs a fixed entry point; share one toke
 
 | 现象 | 原因 | 处理 |
 |---|---|---|
+| 没有 token / 中心未发放 | 未按 token-only 流程接入 | **停下向中心要**；不要用 API/连接器/`cloudflared login` 自建 |
 | `bad handshake` / 连接被关 | VM 重启，tunnel 全丢 | 等自救（≤5 分钟）或手动 `restore.sh` |
 | `REMOTE HOST IDENTIFICATION HAS CHANGED` | 客户端残留旧 key | `ssh-keygen -R <PUBLIC_HOSTNAME>` |
 | `System is booting up` | 沙箱遗留 `/run/nologin` | `restore.sh` 已自动删除 |
@@ -170,7 +186,8 @@ Use one tunnel per host when each host needs a fixed entry point; share one toke
 
 ## 检查清单 / Checklist
 
-- [ ] token 完整（base64 解出 `a`/`t`/`s` 三字段的合法 JSON）
+- [ ] token **由中心发放**，目标机没有任何 Cloudflare API / 连接器 / `cloudflared login` 调用
+- [ ] token 完整（base64 解出 `a`/`t`/`s` 三字段的合法 JSON），文件 600
 - [ ] `proxy.env` 为纯 `host:port`，无鉴权信息
 - [ ] `restore.sh` 8 步全过，无报错
 - [ ] `Registered tunnel connection` × 2，`protocol=http2`
@@ -184,3 +201,4 @@ Use one tunnel per host when each host needs a fixed entry point; share one toke
 - 2026-10-02：在易失容器 VM 上按本文档从零部署，一次跑通；`TUNNEL_TRANSPORT_PROTOCOL=http2` 在新版 cloudflared（2026.9.x）依然有效，日志确认 `protocol=http2`，两条连接分别经不同 edge PoP 注册
 - 同一 deployment 中发现：`ubuntu.sources` 缺 `URIs` 行会导致 apt 全灭，补可用镜像源恢复；`restore.sh` 里对可能空文件的 `grep` 管道需加 `|| true`（`set -e` 下 grep 无匹配返回 1 会 abort）；`/run/sshd` 需每次重建（tmpfs）
 - token 复制教训：base64 串截断后 cloudflared 报 `Provided Tunnel token is not valid` 并无限重启；写入前先解码校验 JSON 完整性
+- 2026-12-14：改为 **token-only**——明确技能不创建/不修改 Cloudflare 资源，删除"先去 Dashboard 建隧道"的引导，新增中心侧发放契约与 `restore.sh` 的 token 完整性/来源校验，避免 agent 为了满足前置条件自动申请账户级连接器权限

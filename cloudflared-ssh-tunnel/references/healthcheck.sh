@@ -53,6 +53,7 @@ if check; then
 else
   echo "$(date '+%F %T') FAILED" >> "$CFDIR/rescue.log"
   echo "FAILED"
+  [ -f "$CFDIR/token" ] || echo "HINT: token 缺失 —— 向中心索取；禁止用 API/连接器自建隧道"
   echo "--- rescue.log 尾部 ---"
   tail -60 "$CFDIR/rescue.log"
 fi
