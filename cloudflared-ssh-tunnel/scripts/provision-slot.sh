@@ -23,6 +23,8 @@
 #
 # 常用参数:
 #   --base <domain>       槽位挂载域，默认 sbx.example.com
+#                         Free 套餐请直接用 zone（如 maye7.com），否则主机名是二层，
+#                         Universal SSL 的 *.zone 不覆盖，edge 会 TLS handshake failure
 #   --zone <zone>          DNS zone，默认从 --base 去掉最左一段
 #   --zone-id <id>         已知 zone id 时跳过 zone 查询（token 无 Zone:Read 也能用）
 #   --hostname <fqdn>      ssh/proxy 模式下覆盖默认 hostname
@@ -32,6 +34,7 @@
 #   --state-dir <dir>      本地清单与 token 目录，默认 ~/.cloudflared/central
 #   --reuse                同名 tunnel 已存在时复用它（补齐 ingress/DNS/token）
 #   --update-dns           同名 DNS 记录指向别处时改为指向本 tunnel
+#   --allow-deep-hostname  跳过证书层级检查（已签 Advanced Certificate / Total TLS）
 #   --apply                真正执行；create/delete 默认只演练（dry-run）
 #   --yes                  delete 的确认开关
 #
@@ -70,7 +73,8 @@ usage() {
             Zone    -> DNS: Edit（zone 查询还需 Zone: Read，或传 --zone-id）
 
 常用参数:
-  --base <domain>        槽位挂载域（默认 sbx.example.com）
+  --base <domain>        槽位挂载域（默认 sbx.example.com；Free 套餐建议直接用 zone，
+                         如 maye7.com，主机名才是单层、被 *.zone 证书覆盖）
   --zone <zone>          DNS zone（默认从 --base 去掉最左一段）
   --zone-id <id>         已知 zone id，跳过查询
   --hostname <fqdn>      ssh/proxy 模式覆盖默认 hostname
@@ -81,6 +85,7 @@ usage() {
   --state-dir <dir>      清单/token 目录（默认 ~/.cloudflared/central）
   --reuse                同名 tunnel 已存在时复用它
   --update-dns           同名 DNS 指向别处时改写
+  --allow-deep-hostname  跳过证书层级检查（已签 Advanced Certificate / Total TLS 时用）
   --apply                create/delete 真正执行（默认 dry-run）
   --yes                  delete 的确认开关
 
@@ -113,6 +118,7 @@ APPLY=0
 REUSE=0
 UPDATE_DNS=0
 YES=0
+ALLOW_DEEP=0
 AUTH_CONF=""
 BASE_SET=0
 ZONE_SET=0
@@ -147,6 +153,7 @@ parse_common() {
       --apply)       APPLY=1; shift ;;
       --reuse)       REUSE=1; shift ;;
       --update-dns)  UPDATE_DNS=1; shift ;;
+      --allow-deep-hostname) ALLOW_DEEP=1; shift ;;
       --yes)         YES=1; shift ;;
       -h|--help)     usage; exit 0 ;;
       *) die "未知参数: $1" ;;
@@ -270,11 +277,12 @@ build_config() {
         '{config:{ingress:[{hostname:$h,service:$svc},{service:"http_status:404"}]}}'
       ;;
     direct)
+      # 单层：<slot>-<svc>.<base>，确保 Free 的 *.base 通配证书能覆盖
       jq -n --arg slot "$SLOT" --arg base "$BASE" --arg services "$SERVICES" '
         ($services | split(",") | map(select(length > 0) | split(":"))) as $items
         | {config:{ingress:
             (($items | map({
-                hostname: (.[0] + "." + $slot + "." + $base),
+                hostname: ($slot + "-" + .[0] + "." + $base),
                 service: ("http://localhost:" + .[1])
               })) + [{service:"http_status:404"}])
           }}'
@@ -284,6 +292,34 @@ build_config() {
 
 config_hostnames() {
   jq -r '.config.ingress[] | select(has("hostname")) | .hostname'
+}
+
+# 证书覆盖检查：Free 的 Universal SSL 只签 *.zone（一层）。
+# 二层主机名（如 a.b.example.com）在 edge 上会 TLS handshake failure。
+check_cert_depth() {
+  local config="$1" h name prefix depth wildcard
+  [ "$ALLOW_DEEP" = "1" ] && return 0
+  while IFS= read -r h; do
+    [ -n "$h" ] || continue
+    name="$h"
+    wildcard=0
+    case "$name" in
+      \*.*) wildcard=1; name="${name#\*.}" ;;
+    esac
+    case "$name" in
+      *".$ZONE") ;;
+      *) continue ;;
+    esac
+    prefix="${name%.$ZONE}"
+    [ -n "$prefix" ] || continue
+    local IFS='.' parts
+    read -ra parts <<< "$prefix"
+    depth=${#parts[@]}
+    [ "$wildcard" = "1" ] && depth=$((depth + 1))
+    if [ "$depth" -gt 1 ]; then
+      die "hostname ${h} 在 zone ${ZONE} 下有 ${depth} 层，Universal SSL 只覆盖一层；改用单层（<slot>.${ZONE} 或 <slot>-<svc>.${ZONE}），或先为 *.<slot>.${ZONE} 签 Advanced Certificate 再加 --allow-deep-hostname"
+    fi
+  done < <(config_hostnames <<<"$config")
 }
 
 ensure_dns() {
@@ -400,6 +436,7 @@ cmd_create() {
   config="$(build_config)"
   hostnames="$(config_hostnames <<<"$config")"
   [ -n "$hostnames" ] || die "没有生成任何 hostname"
+  check_cert_depth "$config"
 
   if [ "$APPLY" = "0" ]; then
     log "DRY-RUN（加 --apply 才执行）"
