@@ -21,6 +21,7 @@ Each skill lives in its own directory: a `SKILL.md` playbook plus deployable scr
 | [weibo-video-post](weibo-video-post/) | 云端 Linux 容器上发视频微博：保存的会话发单条视频、等上传完成再点发送、个人主页核验链接；凭据与日志不出本机 |
 | [narrated-story-video](narrated-story-video/) | 朗读音频 + 原文 → 逐句同步硬字幕视频（全本地零云端 ASR；支持中/英文及两级 DP 句级配对双语字幕、横/竖屏与插画模糊画框、12s 亚像素梦幻微光层、`ffprobe` 可选兜底） |
 | [urnetwork-residential-proxy](urnetwork-residential-proxy/) | URnetwork 住宅代理全流程：账号注册与 API 鉴权、单槽位节点固定、出口 IP 稳定性/ip-api/Scamalytics/测速验收、3x-ui 托管与数据库写客户端、Quantumult X 格式转换、掉线巡检与重固定 |
+| [remote-cdp-browser](remote-cdp-browser/) | 远端 Linux 常驻有头 Chromium 跨机自动化与人工接管：XFCE + TigerVNC + noVNC（含 ARM64 非 Snap Chromium 与 Ubuntu 24.04 AppArmor 沙箱）、回环 CDP 经 SSH 隧道转发、`agent-browser` / Playwright / MCP 接入与登录/验证码/付款人工接管护栏 |
 
 ## 使用 / Usage
 
